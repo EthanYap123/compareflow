@@ -1,0 +1,13 @@
+# Local and spike setup: plain HTTP on port 80. On the Oracle VMs the site address
+# becomes the DuckDNS hostname and Caddy gets a Let's Encrypt certificate itself.
+:80 {
+	encode gzip
+	handle /api/* {
+		reverse_proxy api:8080
+	}
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

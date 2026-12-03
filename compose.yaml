@@ -1,0 +1,41 @@
+# Local development stack (Week 4 spike). The same layout runs on the Oracle Cloud VMs.
+#   docker compose up --build
+# Then open http://localhost:8000 (Caddy serves the web app and forwards /api to the API).
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: compareflow
+      POSTGRES_USER: compareflow
+      POSTGRES_PASSWORD: compareflow   # local only; real environments read secrets from OCI Vault
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U compareflow -d compareflow"]
+      interval: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/compareflow
+      DB_USER: compareflow
+      DB_PASSWORD: compareflow
+    depends_on:
+      db:
+        condition: service_healthy
+    mem_limit: 1500m
+
+  web:
+    build:
+      context: web
+    depends_on:
+      - api
+    ports:
+      - "8000:80"
+
+volumes:
+  db-data:
