@@ -8,7 +8,7 @@ The six-screen prototype was reviewed against Nielsen's 10 usability heuristics.
 | Prototype | `web/src/prototype` ([ADR-0008](../adr/0008-coded-prototype-instead-of-figma.md)), run with `docker compose up` at http://localhost:8000 |
 | Walked through | Scenario C from the [fake quote set](../../testdata/quotes/README.md): set up the request, fill Kranji Rock's quote by clicking, compare, approve on a phone, read the history |
 | Checked at | 1536 px and 375 px wide, light and dark mode, in Chrome |
-| Reviewed and accepted by | _to be signed_ |
+| Reviewed and accepted by | Ethan Yap, 3 December 2026 |
 
 Severity follows Nielsen's scale: 1 cosmetic, 2 minor, 3 major, 4 catastrophe.
 
