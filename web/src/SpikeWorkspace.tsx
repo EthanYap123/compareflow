@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { extract, type Word, type WordMap } from "./wordMap";
+import "./styles.css";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
