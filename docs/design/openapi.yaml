@@ -1,0 +1,985 @@
+openapi: 3.1.0
+info:
+  title: CompareFlow API
+  version: 1.0.0
+  summary: Compare supplier quotes and get a purchase approved, with every number traced to its source.
+  description: |
+    Design-phase contract for the CompareFlow REST API (Phase 3). It follows
+    requirements v1.1, the [data model](data-model.md) and the [architecture](architecture.md).
+
+    **Sessions.** Logging in sets an HTTP-only, Secure, SameSite=Lax session cookie.
+    Every request after that is tied to the user's company: the company never comes
+    from the URL or the body (FR-03). An ID from another company returns 404, not 403,
+    so IDs cannot be probed.
+
+    **CSRF.** Every POST, PUT and DELETE must send the `X-XSRF-TOKEN` header with the
+    value of the `XSRF-TOKEN` cookie.
+
+    **Money.** Amounts are decimal strings (for example `"1725.00"`), never JSON numbers,
+    so no value loses precision on the way.
+
+    **Errors.** Every error uses the `Error` shape, with a stable `code`.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /api/v1
+security:
+  - session: []
+
+tags:
+  - { name: Auth, description: "Sign-up, login and the current user (US-01)" }
+  - { name: Users, description: "Invites, roles and anonymising users (US-01, US-12)" }
+  - { name: Company, description: "GST status, approval rules and score weights (US-09, US-10, US-17)" }
+  - { name: Requests, description: "Purchase requests and their items (US-02)" }
+  - { name: Quotes, description: "Quotes, their documents, lines and traced values (US-03 to US-08, US-13, US-15, US-16)" }
+  - { name: Comparison, description: "Landed cost and ranking on the buyer's GST basis (US-09)" }
+  - { name: Approvals, description: "Sending, deciding and the PDF summary (US-10, US-11, US-18)" }
+  - { name: Audit, description: "The append-only, hash-chained audit log (US-12)" }
+
+paths:
+  /auth/signup:
+    post:
+      operationId: postAuthSignup
+      tags: [Auth]
+      summary: Create a company and its first admin (FR-01)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [companyName, displayName, email, password]
+              properties:
+                companyName: { type: string, maxLength: 120 }
+                displayName: { type: string, maxLength: 80 }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 12, maxLength: 128 }
+      responses:
+        "201": { description: Company and admin created; session started, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "409": { description: Email already registered, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /auth/login:
+    post:
+      operationId: postAuthLogin
+      tags: [Auth]
+      summary: Log in (FR-01, NFR-04)
+      description: Rate-limited per email and per IP address. A wrong email and a wrong password give the same answer.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200": { description: Logged in; session cookie set, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        "401": { description: Wrong email or password, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/TooMany" }
+
+  /auth/logout:
+    post:
+      operationId: postAuthLogout
+      tags: [Auth]
+      summary: Log out and end the session
+      responses:
+        "204": { description: Logged out }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /me:
+    get:
+      operationId: getMe
+      tags: [Auth]
+      summary: The logged-in user and their company
+      responses:
+        "200": { description: Current user, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /users:
+    get:
+      operationId: getUsers
+      tags: [Users]
+      summary: List the company's users (admin)
+      responses:
+        "200":
+          description: Users
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/User" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /users/invitations:
+    post:
+      operationId: postUsersInvitations
+      tags: [Users]
+      summary: Invite a user with a role (FR-02, admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, role]
+              properties:
+                email: { type: string, format: email }
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "201": { description: Invitation emailed; the link expires in 7 days }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: User already in a company, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /invitations/{token}/accept:
+    post:
+      operationId: postInvitationsTokenAccept
+      tags: [Users]
+      summary: Accept an invitation and set a password
+      security: []
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [displayName, password]
+              properties:
+                displayName: { type: string, maxLength: 80 }
+                password: { type: string, minLength: 12, maxLength: 128 }
+      responses:
+        "200": { description: Account active; session started, content: { application/json: { schema: { $ref: "#/components/schemas/Me" } } } }
+        "410": { description: Invitation expired or already used, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /users/{userId}/role:
+    put:
+      operationId: putUsersUserIdRole
+      tags: [Users]
+      summary: Change a user's role (admin; logged in the audit log)
+      parameters: [{ $ref: "#/components/parameters/UserId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "LAST_ADMIN: the company must keep one admin", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /users/{userId}/anonymise:
+    post:
+      operationId: postUsersUserIdAnonymise
+      tags: [Users]
+      summary: Anonymise a user's name and email, keeping their audit entries (FR-27, NFR-06)
+      parameters: [{ $ref: "#/components/parameters/UserId" }]
+      responses:
+        "204": { description: Anonymised; the user can no longer log in }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /company/settings:
+    get:
+      operationId: getCompanySettings
+      tags: [Company]
+      summary: Company settings
+      responses:
+        "200": { description: Settings, content: { application/json: { schema: { $ref: "#/components/schemas/CompanySettings" } } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    put:
+      operationId: putCompanySettings
+      tags: [Company]
+      summary: Change company settings (admin; FR-24, FR-25, FR-31)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/CompanySettings" } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/CompanySettings" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /rules:
+    get:
+      operationId: getRules
+      tags: [Company]
+      summary: Approval rules (all roles can read)
+      responses:
+        "200":
+          description: Rules
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/ApprovalRule" } } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    put:
+      operationId: putRules
+      tags: [Company]
+      summary: Replace the approval rules (admin; FR-16)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: array, maxItems: 10, items: { $ref: "#/components/schemas/ApprovalRule" } } } }
+      responses:
+        "200":
+          description: Saved
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/ApprovalRule" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /score-weights:
+    get:
+      operationId: getScoreWeights
+      tags: [Company]
+      summary: Weighted score weights (US-17)
+      responses:
+        "200": { description: Weights, content: { application/json: { schema: { $ref: "#/components/schemas/ScoreWeights" } } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    put:
+      operationId: putScoreWeights
+      tags: [Company]
+      summary: Set weighted score weights (admin; FR-31)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ScoreWeights" } } }
+      responses:
+        "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/ScoreWeights" } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /requests:
+    get:
+      operationId: getRequests
+      tags: [Requests]
+      summary: List purchase requests, newest first
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/RequestStatus" } }
+        - { name: page, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+        - { name: size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        "200":
+          description: A page of requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/RequestSummary" } }
+                  total: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    post:
+      operationId: postRequests
+      tags: [Requests]
+      summary: Create a purchase request (FR-04, requester or admin)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/RequestInput" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Request" } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /requests/{requestId}:
+    parameters: [{ $ref: "#/components/parameters/RequestId" }]
+    get:
+      operationId: getRequestsRequestId
+      tags: [Requests]
+      summary: One request with its items, quotes and rounds
+      responses:
+        "200": { description: Request, content: { application/json: { schema: { $ref: "#/components/schemas/Request" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      operationId: putRequestsRequestId
+      tags: [Requests]
+      summary: Edit the title and items (only in draft, collecting or changes_requested)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/RequestInput" } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Request" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Locked" }
+
+  /requests/{requestId}/close:
+    post:
+      operationId: postRequestsRequestIdClose
+      tags: [Requests]
+      summary: Close a request without a decision (FR-04)
+      parameters: [{ $ref: "#/components/parameters/RequestId" }]
+      responses:
+        "200": { description: Closed and locked, content: { application/json: { schema: { $ref: "#/components/schemas/Request" } } } }
+        "409": { $ref: "#/components/responses/Locked" }
+
+  /requests/{requestId}/quotes:
+    post:
+      operationId: postRequestsRequestIdQuotes
+      tags: [Quotes]
+      summary: Add a quote to a request (file, pasted text or no file)
+      description: For a file quote, upload the file next with `POST /quotes/{quoteId}/document`.
+      parameters: [{ $ref: "#/components/parameters/RequestId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [supplierName, sourceType]
+              properties:
+                supplierName: { type: string, maxLength: 120 }
+                sourceType: { type: string, enum: [file, pasted_text, no_file] }
+                pastedText: { type: string, maxLength: 20000, description: Required when sourceType is pasted_text (FR-30) }
+                note: { type: string, maxLength: 1000, description: Required when sourceType is no_file (FR-26) }
+      responses:
+        "201": { description: Quote created, content: { application/json: { schema: { $ref: "#/components/schemas/Quote" } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "409": { $ref: "#/components/responses/Locked" }
+
+  /quotes/{quoteId}:
+    parameters: [{ $ref: "#/components/parameters/QuoteId" }]
+    get:
+      operationId: getQuotesQuoteId
+      tags: [Quotes]
+      summary: One quote with its lines, values and check results
+      responses:
+        "200": { description: Quote, content: { application/json: { schema: { $ref: "#/components/schemas/Quote" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      operationId: putQuotesQuoteId
+      tags: [Quotes]
+      summary: Edit the quote's terms, GST treatment and currency (FR-14, FR-23)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/QuoteTerms" } } }
+      responses:
+        "200": { description: Updated; checks re-run, content: { application/json: { schema: { $ref: "#/components/schemas/Quote" } } } }
+        "409": { $ref: "#/components/responses/Locked" }
+    delete:
+      operationId: deleteQuotesQuoteId
+      tags: [Quotes]
+      summary: Remove a quote (only before the request is sent)
+      responses:
+        "204": { description: Removed }
+        "409": { $ref: "#/components/responses/Locked" }
+
+  /quotes/{quoteId}/document:
+    parameters: [{ $ref: "#/components/parameters/QuoteId" }]
+    post:
+      operationId: postQuotesQuoteIdDocument
+      tags: [Quotes]
+      summary: Upload the quote file (FR-05, FR-07)
+      description: PDF, PNG, JPG or XLSX up to 10 MB, checked by content. Reading the text and OCR run in the background; poll `GET` until `status` is `ready`.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, contentMediaType: application/octet-stream }
+      responses:
+        "202": { description: Stored; extraction started, content: { application/json: { schema: { $ref: "#/components/schemas/Document" } } } }
+        "413": { description: "FILE_TOO_LARGE: over 10 MB", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "415": { description: "FILE_TYPE: not a PDF, PNG, JPG or XLSX", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429": { $ref: "#/components/responses/TooMany" }
+    get:
+      operationId: getQuotesQuoteIdDocument
+      tags: [Quotes]
+      summary: Extraction status and, when ready, the word map
+      responses:
+        "200": { description: Document, content: { application/json: { schema: { $ref: "#/components/schemas/Document" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /quotes/{quoteId}/file:
+    get:
+      operationId: getQuotesQuoteIdFile
+      tags: [Quotes]
+      summary: A short-lived link to the original file (FR-06)
+      parameters: [{ $ref: "#/components/parameters/QuoteId" }]
+      responses:
+        "200":
+          description: Link valid for 5 minutes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, expiresAt]
+                properties:
+                  url: { type: string, format: uri }
+                  expiresAt: { type: string, format: date-time }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /quotes/{quoteId}/lines:
+    put:
+      operationId: putQuotesQuoteIdLines
+      tags: [Quotes]
+      summary: Save the quote's lines, their mapping to request items and every filled value (FR-08, FR-09, FR-11)
+      description: Replaces all lines and values of the quote. The API parses each value from its clicked text, re-runs the checks and logs the change.
+      parameters: [{ $ref: "#/components/parameters/QuoteId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lines, values]
+              properties:
+                lines: { type: array, maxItems: 300, items: { $ref: "#/components/schemas/QuoteLineInput" } }
+                values: { type: array, maxItems: 2000, items: { $ref: "#/components/schemas/FieldValueInput" } }
+      responses:
+        "200": { description: Saved, content: { application/json: { schema: { $ref: "#/components/schemas/Quote" } } } }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "409": { $ref: "#/components/responses/Locked" }
+
+  /quotes/{quoteId}/values/{valueId}/confirm:
+    post:
+      operationId: postQuotesQuoteIdValuesValueIdConfirm
+      tags: [Quotes]
+      summary: Confirm a suggested value (FR-21)
+      parameters:
+        - { $ref: "#/components/parameters/QuoteId" }
+        - { name: valueId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { description: Confirmed, content: { application/json: { schema: { $ref: "#/components/schemas/FieldValue" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /fx-rates:
+    get:
+      operationId: getFxRates
+      tags: [Quotes]
+      summary: Reference exchange rate to SGD, to prefill a quote (FR-14)
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, pattern: "^[A-Z]{3}$" } }
+        - { name: date, in: query, schema: { type: string, format: date } }
+      responses:
+        "200":
+          description: Rate
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [from, to, rate, date, source]
+                properties:
+                  from: { type: string }
+                  to: { type: string, const: SGD }
+                  rate: { $ref: "#/components/schemas/Decimal" }
+                  date: { type: string, format: date }
+                  source: { type: string, examples: [Frankfurter] }
+        "503": { description: "FX_UNAVAILABLE: the rate source did not answer; enter a rate by hand", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /requests/{requestId}/comparison:
+    get:
+      operationId: getRequestsRequestIdComparison
+      tags: [Comparison]
+      summary: Converted unit prices, landed costs, ranking and check results (FR-12 to FR-15, FR-31)
+      parameters: [{ $ref: "#/components/parameters/RequestId" }]
+      responses:
+        "200": { description: Comparison, content: { application/json: { schema: { $ref: "#/components/schemas/Comparison" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /requests/{requestId}/submit:
+    post:
+      operationId: postRequestsRequestIdSubmit
+      tags: [Approvals]
+      summary: Send for approval, or resubmit after changes (FR-17, FR-29)
+      description: Runs the company's rules first. Opens a new approval round and emails the approvers (FR-22).
+      parameters: [{ $ref: "#/components/parameters/RequestId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recommendedQuoteId]
+              properties:
+                recommendedQuoteId: { type: string, format: uuid }
+                reason: { type: string, maxLength: 2000, description: Required when the recommended quote is not the cheapest and a rule asks for a reason }
+      responses:
+        "200": { description: Sent; status is pending_approval, content: { application/json: { schema: { $ref: "#/components/schemas/ApprovalRound" } } } }
+        "409": { $ref: "#/components/responses/Locked" }
+        "422":
+          description: "A rule is not met, for example RULE_MIN_QUOTES or RULE_REASON_REQUIRED, or a value is still unconfirmed (UNCONFIRMED_VALUES)"
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  /requests/{requestId}/decision:
+    post:
+      operationId: postRequestsRequestIdDecision
+      tags: [Approvals]
+      summary: Approve, reject or send back for changes (FR-18, FR-25, FR-29; approver)
+      parameters: [{ $ref: "#/components/parameters/RequestId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [approve, reject, send_back] }
+                comment: { type: string, maxLength: 2000, description: Required for reject and send_back }
+      responses:
+        "200": { description: Decided, content: { application/json: { schema: { $ref: "#/components/schemas/ApprovalRound" } } } }
+        "403": { description: "SELF_APPROVAL: requesters cannot approve their own request unless the company allows it", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: "NOT_PENDING: the request is not waiting for a decision", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /requests/{requestId}/rounds:
+    get:
+      operationId: getRequestsRequestIdRounds
+      tags: [Approvals]
+      summary: Every approval round of a request, oldest first
+      parameters: [{ $ref: "#/components/parameters/RequestId" }]
+      responses:
+        "200":
+          description: Rounds
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/ApprovalRound" } } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /requests/{requestId}/summary.pdf:
+    get:
+      operationId: getRequestsRequestIdSummaryPdf
+      tags: [Approvals]
+      summary: PDF summary of a decided request (FR-32)
+      parameters: [{ $ref: "#/components/parameters/RequestId" }]
+      responses:
+        "200": { description: PDF, content: { application/pdf: { schema: { type: string, contentMediaType: application/pdf } } } }
+        "409": { description: "NOT_DECIDED: available once approved or rejected", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+
+  /requests/{requestId}/audit:
+    get:
+      operationId: getRequestsRequestIdAudit
+      tags: [Audit]
+      summary: Audit trail for one request (approver, admin)
+      parameters: [{ $ref: "#/components/parameters/RequestId" }]
+      responses:
+        "200":
+          description: Events, oldest first
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /audit:
+    get:
+      operationId: getAudit
+      tags: [Audit]
+      summary: Company-wide audit log, including admin changes (admin)
+      parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: afterSeq, in: query, schema: { type: integer, format: int64 } }
+      responses:
+        "200":
+          description: Up to 200 events
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /audit/verify:
+    post:
+      operationId: postAuditVerify
+      tags: [Audit]
+      summary: Check the company's audit hash chain (FR-20, ADR-0006; admin)
+      responses:
+        "200":
+          description: Result of the check
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [intact, checked]
+                properties:
+                  intact: { type: boolean }
+                  checked: { type: integer, description: Number of events checked }
+                  firstBrokenSeq: { type: [integer, "null"], description: First event whose hash does not match }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: SESSION
+
+  parameters:
+    RequestId: { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+    QuoteId: { name: quoteId, in: path, required: true, schema: { type: string, format: uuid } }
+    UserId: { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+
+  responses:
+    Invalid:
+      description: "VALIDATION: a field is missing or wrong; `field` names it"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unauthenticated:
+      description: Not logged in
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Forbidden:
+      description: "FORBIDDEN: the user's role cannot do this"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: "NOT_FOUND: no such item in the user's company"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Locked:
+      description: "LOCKED: the request is approved, rejected, closed or waiting for a decision"
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    TooMany:
+      description: "RATE_LIMITED: too many attempts; try again later"
+      headers:
+        Retry-After: { schema: { type: integer }, description: Seconds to wait }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  schemas:
+    Decimal:
+      type: string
+      pattern: "^-?[0-9]+(\\.[0-9]+)?$"
+      examples: ["1725.00"]
+
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, examples: [RULE_MIN_QUOTES] }
+        message: { type: string, examples: ["Requests of S$1,000.00 or more need 3 quotes; this one has 2."] }
+        field: { type: [string, "null"], examples: ["items[0].quantity"] }
+
+    Role:
+      type: string
+      enum: [requester, approver, admin]
+
+    Me:
+      type: object
+      required: [user, company]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        company:
+          type: object
+          required: [id, name, settings]
+          properties:
+            id: { type: string, format: uuid }
+            name: { type: string }
+            settings: { $ref: "#/components/schemas/CompanySettings" }
+
+    User:
+      type: object
+      required: [id, displayName, email, role, status]
+      properties:
+        id: { type: string, format: uuid }
+        displayName: { type: string }
+        email: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        status: { type: string, enum: [invited, active, anonymised] }
+
+    CompanySettings:
+      type: object
+      required: [gstRegistered, allowSelfApproval, weightedScoreEnabled]
+      properties:
+        gstRegistered: { type: boolean, description: Sets the comparison basis (FR-24) }
+        allowSelfApproval: { type: boolean, default: false }
+        weightedScoreEnabled: { type: boolean, default: false }
+
+    ApprovalRule:
+      type: object
+      required: [minAmount, minQuotes, reasonIfNotCheapest]
+      properties:
+        id: { type: string, format: uuid, readOnly: true }
+        minAmount: { $ref: "#/components/schemas/Decimal" }
+        minQuotes: { type: integer, minimum: 1, maximum: 10 }
+        reasonIfNotCheapest: { type: boolean }
+
+    ScoreWeights:
+      type: object
+      description: Whole-number weights that add up to 100.
+      required: [price, leadTime, warranty, paymentTerms]
+      properties:
+        price: { type: integer, minimum: 0, maximum: 100 }
+        leadTime: { type: integer, minimum: 0, maximum: 100 }
+        warranty: { type: integer, minimum: 0, maximum: 100 }
+        paymentTerms: { type: integer, minimum: 0, maximum: 100 }
+
+    RequestStatus:
+      type: string
+      enum: [draft, collecting, pending_approval, changes_requested, approved, rejected, closed]
+
+    RequestItem:
+      type: object
+      required: [name, quantity, unit]
+      properties:
+        id: { type: string, format: uuid, readOnly: true }
+        name: { type: string, maxLength: 200 }
+        quantity: { $ref: "#/components/schemas/Decimal" }
+        unit: { type: string, maxLength: 20, examples: [kg, pc, carton] }
+
+    RequestInput:
+      type: object
+      required: [title, items]
+      properties:
+        title: { type: string, maxLength: 200 }
+        items: { type: array, minItems: 1, maxItems: 100, items: { $ref: "#/components/schemas/RequestItem" } }
+
+    RequestSummary:
+      type: object
+      required: [id, title, status, quoteCount, createdBy, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        status: { $ref: "#/components/schemas/RequestStatus" }
+        quoteCount: { type: integer }
+        createdBy: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+
+    Request:
+      allOf:
+        - $ref: "#/components/schemas/RequestSummary"
+        - type: object
+          required: [items, quotes, rounds]
+          properties:
+            items: { type: array, items: { $ref: "#/components/schemas/RequestItem" } }
+            quotes: { type: array, items: { $ref: "#/components/schemas/QuoteSummary" } }
+            rounds: { type: array, items: { $ref: "#/components/schemas/ApprovalRound" } }
+
+    QuoteTerms:
+      type: object
+      required: [gstTreatment, currency]
+      properties:
+        gstTreatment: { type: string, enum: [added_9, included_9, zero_rated, no_gst_charged] }
+        currency: { type: string, pattern: "^[A-Z]{3}$" }
+        fxRate: { description: SGD per unit of currency; required when currency is not SGD, oneOf: [{ $ref: "#/components/schemas/Decimal" }, { type: "null" }] }
+        fxRateDate: { type: [string, "null"], format: date }
+        fxSource: { type: [string, "null"], examples: [Frankfurter, manual] }
+        leadTimeDays: { type: [integer, "null"], minimum: 0 }
+        warrantyMonths: { type: [integer, "null"], minimum: 0 }
+        paymentTermsDays: { type: [integer, "null"], minimum: 0 }
+        validUntil: { type: [string, "null"], format: date }
+
+    QuoteSummary:
+      type: object
+      required: [id, supplierName, sourceType]
+      properties:
+        id: { type: string, format: uuid }
+        supplierName: { type: string }
+        sourceType: { type: string, enum: [file, pasted_text, no_file] }
+        documentStatus: { type: [string, "null"], enum: [processing, ready, failed, null] }
+
+    Quote:
+      allOf:
+        - $ref: "#/components/schemas/QuoteSummary"
+        - $ref: "#/components/schemas/QuoteTerms"
+        - type: object
+          required: [lines, values, checks]
+          properties:
+            note: { type: [string, "null"] }
+            lines: { type: array, items: { $ref: "#/components/schemas/QuoteLine" } }
+            values: { type: array, items: { $ref: "#/components/schemas/FieldValue" } }
+            checks: { type: array, items: { $ref: "#/components/schemas/CheckResult" } }
+
+    QuoteLineInput:
+      type: object
+      required: [key, description]
+      properties:
+        key: { type: string, description: Client-chosen key that values use to point at this line }
+        description: { type: string, maxLength: 300 }
+        requestItemId: { type: [string, "null"], format: uuid, description: Empty means unmapped (FR-11) }
+        unit: { type: [string, "null"], maxLength: 20 }
+        packSize: { description: "What one pack holds, for example 50 (kg) or 100 (pc) (FR-13)", oneOf: [{ $ref: "#/components/schemas/Decimal" }, { type: "null" }] }
+        packUnit: { type: [string, "null"], maxLength: 20 }
+
+    QuoteLine:
+      allOf:
+        - $ref: "#/components/schemas/QuoteLineInput"
+        - type: object
+          required: [id]
+          properties:
+            id: { type: string, format: uuid }
+
+    Field:
+      type: string
+      enum: [quantity, unit_price, line_total, subtotal, delivery_fee, gst, rounding, total]
+
+    Locator:
+      description: Where a value came from (FR-09). Exactly one shape, chosen by `type`.
+      oneOf:
+        - $ref: "#/components/schemas/PageBoxLocator"
+        - $ref: "#/components/schemas/SheetCellLocator"
+        - $ref: "#/components/schemas/TextRangeLocator"
+        - $ref: "#/components/schemas/NoLocator"
+      discriminator:
+        propertyName: type
+        mapping:
+          page_box: "#/components/schemas/PageBoxLocator"
+          sheet_cell: "#/components/schemas/SheetCellLocator"
+          text_range: "#/components/schemas/TextRangeLocator"
+          none: "#/components/schemas/NoLocator"
+
+    PageBoxLocator:
+      type: object
+      description: A box on a PDF page or image (text PDFs, scans, photos)
+      required: [type, page, box]
+      properties:
+        type: { const: page_box }
+        page: { type: integer, minimum: 1 }
+        box: { $ref: "#/components/schemas/Box" }
+
+    SheetCellLocator:
+      type: object
+      description: A cell in an Excel sheet (FR-28)
+      required: [type, sheet, cell]
+      properties:
+        type: { const: sheet_cell }
+        sheet: { type: string }
+        cell: { type: string, pattern: "^[A-Z]{1,3}[0-9]{1,7}$", examples: [F14] }
+
+    TextRangeLocator:
+      type: object
+      description: A character range in pasted text (FR-30)
+      required: [type, start, end]
+      properties:
+        type: { const: text_range }
+        start: { type: integer, minimum: 0 }
+        end: { type: integer, minimum: 1 }
+
+    NoLocator:
+      type: object
+      description: A value typed by hand; method is manual
+      required: [type]
+      properties:
+        type: { const: none }
+
+    Box:
+      type: object
+      description: Fractions of the page, origin top-left.
+      required: [x, y, w, h]
+      properties:
+        x: { type: number, minimum: 0, maximum: 1 }
+        y: { type: number, minimum: 0, maximum: 1 }
+        w: { type: number, minimum: 0, maximum: 1 }
+        h: { type: number, minimum: 0, maximum: 1 }
+
+    FieldValueInput:
+      type: object
+      required: [field, rawText, method, locator]
+      properties:
+        lineKey: { type: [string, "null"], description: The line this value belongs to; empty for quote-level fields such as total }
+        field: { $ref: "#/components/schemas/Field" }
+        rawText: { type: string, maxLength: 100, description: 'The clicked or typed text, for example "S$1,725.00"' }
+        method: { type: string, enum: [click, ocr_click, ai_suggested, manual] }
+        locator: { $ref: "#/components/schemas/Locator" }
+
+    FieldValue:
+      allOf:
+        - $ref: "#/components/schemas/FieldValueInput"
+        - type: object
+          required: [id, value, status]
+          properties:
+            id: { type: string, format: uuid }
+            value: { $ref: "#/components/schemas/Decimal" }
+            status: { type: string, enum: [suggested, confirmed] }
+            confirmedBy: { type: [string, "null"], format: uuid }
+
+    CheckResult:
+      type: object
+      required: [kind, outcome]
+      properties:
+        kind: { type: string, enum: [line_total, subtotal, gst, rounding] }
+        lineId: { type: [string, "null"], format: uuid }
+        expected: { oneOf: [{ $ref: "#/components/schemas/Decimal" }, { type: "null" }] }
+        actual: { oneOf: [{ $ref: "#/components/schemas/Decimal" }, { type: "null" }] }
+        outcome: { type: string, enum: [pass, note, flag] }
+
+    Document:
+      type: object
+      required: [kind, status]
+      properties:
+        kind: { type: string, enum: [text_pdf, scanned_pdf, image, xlsx, pasted_text] }
+        status: { type: string, enum: [processing, ready, failed] }
+        lowConfidence: { type: boolean, description: True when OCR confidence is too low to offer values to click }
+        pages:
+          type: array
+          description: The word map (ADR-0005); present when status is ready
+          items:
+            type: object
+            required: [pageNo, words]
+            properties:
+              pageNo: { type: integer }
+              sheetName: { type: [string, "null"] }
+              words:
+                type: array
+                items:
+                  type: object
+                  required: [text]
+                  properties:
+                    text: { type: string }
+                    box: { oneOf: [{ $ref: "#/components/schemas/Box" }, { type: "null" }] }
+                    cellRef: { type: [string, "null"] }
+                    charStart: { type: [integer, "null"] }
+                    charEnd: { type: [integer, "null"] }
+                    confidence: { type: [number, "null"] }
+
+    Comparison:
+      type: object
+      required: [basis, quotes, items]
+      properties:
+        basis: { type: string, enum: [before_gst, including_gst], description: Follows the company's GST registration }
+        cheapestQuoteId: { type: [string, "null"], format: uuid }
+        quotes:
+          type: array
+          items:
+            type: object
+            required: [quoteId, supplierName, items, delivery, gst, landedCost, rank, complete]
+            properties:
+              quoteId: { type: string, format: uuid }
+              supplierName: { type: string }
+              items: { $ref: "#/components/schemas/Decimal" }
+              delivery: { $ref: "#/components/schemas/Decimal" }
+              gst: { $ref: "#/components/schemas/Decimal" }
+              landedCost: { $ref: "#/components/schemas/Decimal" }
+              rank: { type: integer }
+              complete: { type: boolean, description: False when a requested item is not quoted }
+              weightedScore: { type: [number, "null"], description: Only when the weighted score is on }
+              flags: { type: integer, description: Number of checks that flagged }
+        items:
+          type: array
+          items:
+            type: object
+            required: [requestItemId, unit, prices]
+            properties:
+              requestItemId: { type: string, format: uuid }
+              unit: { type: string }
+              prices:
+                type: array
+                items:
+                  type: object
+                  required: [quoteId]
+                  properties:
+                    quoteId: { type: string, format: uuid }
+                    unitPrice: { oneOf: [{ $ref: "#/components/schemas/Decimal" }, { type: "null" }], description: In SGD per request unit; null when not quoted }
+                    cheapest: { type: boolean }
+
+    ApprovalRound:
+      type: object
+      required: [id, roundNo, recommendedQuoteId, submittedBy, submittedAt, decision]
+      properties:
+        id: { type: string, format: uuid }
+        roundNo: { type: integer, minimum: 1 }
+        recommendedQuoteId: { type: string, format: uuid }
+        reason: { type: [string, "null"] }
+        submittedBy: { type: string, format: uuid }
+        submittedAt: { type: string, format: date-time }
+        decision: { type: string, enum: [pending, approved, rejected, sent_back] }
+        decidedBy: { type: [string, "null"], format: uuid }
+        decidedAt: { type: [string, "null"], format: date-time }
+        comment: { type: [string, "null"] }
+        selfApproved: { type: boolean }
+
+    AuditEvent:
+      type: object
+      required: [seq, action, createdAt, hash]
+      properties:
+        seq: { type: integer, format: int64 }
+        actorId: { type: [string, "null"], format: uuid }
+        actorName: { type: [string, "null"], description: Current display name; "Anonymised user" after FR-27 }
+        requestId: { type: [string, "null"], format: uuid }
+        action: { type: string, examples: [request.submitted, rule.changed, user.anonymised] }
+        entityType: { type: [string, "null"] }
+        entityId: { type: [string, "null"], format: uuid }
+        detail: { type: object, description: Old and new values where something changed }
+        createdAt: { type: string, format: date-time }
+        hash: { type: string, description: Hex SHA-256 of the previous hash plus this event }
