@@ -1,6 +1,6 @@
 # 5. Extract quote text on the server into one word map
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by [ADR-0007](0007-run-tesseract-as-a-process.md) (Tesseract runs as a process, not through Tess4J)
 - **Date:** 2026-11-14
 
 ## Context
