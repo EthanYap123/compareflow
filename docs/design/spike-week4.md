@@ -1,6 +1,6 @@
 # Week 4 spike: OCR and the stack
 
-The spike shows that the chosen stack works end to end on a local machine, and that OCR reads clean scans of the fake quotes perfectly but cannot read the poor scan. Running the stack on the Oracle Cloud Ampere VMs is still open, because the Oracle account does not exist yet.
+The spike shows that the chosen stack works end to end on a local machine, and that OCR reads clean scans of the fake quotes perfectly but cannot read the poor scan. Running the stack on the Oracle Cloud Ampere VMs was moved to the start of Phase 6 on 12 December 2026.
 
 | Item | Detail |
 | --- | --- |
@@ -43,12 +43,12 @@ Deskewing, sharpening and thresholding E1 before OCR were tried by hand, with Te
 2. **Columns can have no space between them.** PDFBox spaces words in its text output but not in the character positions the word map is built from, so "Lead time:" and "3 working days" first came out as `time:3`. The extractor now also splits on visible gaps, and a test covers it. This is exactly the kind of bug the alignment check exists to catch.
 3. **Boxes are stored as fractions of the page.** The browser multiplies them by the rendered page size, so the same word map works at every zoom level and on phones. PDF.js and PDFBox agree to within 0.01 pt.
 
-## Not done yet
+## Moved to later phases
 
 | Item | Why | Next step |
 | --- | --- | --- |
-| Create both Ampere VMs in Singapore (risk R9) | The Oracle Cloud account is not created yet; Ethan creates it himself | Create the account, then try for 2 × A1 (1 OCPU, 6 GB) and record any capacity errors |
-| OCR speed and memory on a real Ampere CPU | ARM64 under emulation proves it runs, not how fast | Run `OcrSpikeTest` on the staging VM |
+| Create both Ampere VMs in Singapore (risk R9) | Moved to the start of Phase 6 on 12 Dec 2026, so the spike does not hold up Sprint 1. The Oracle sign-up is started (email verified) | Finish the sign-up, then try for 2 × A1 (1 OCPU, 6 GB) and record any capacity errors |
+| OCR speed and memory on a real Ampere CPU | ARM64 under emulation proves it runs, not how fast; moved to Phase 6 with the VMs | Run `OcrSpikeTest` on the staging VM |
 | PDF summary, email, Object Storage | Not risky; standard libraries | Sprint work |
 
 ## Spike code that stays and goes
