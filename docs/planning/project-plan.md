@@ -125,7 +125,7 @@ The biggest risks are time (one person, during a semester) and the hard parts of
 | R6 | Commercially sensitive data leaks between companies | Low | High | Company ID enforced on every query; automated tests try cross-company access; only fake quotes in demos |
 | R7 | New stack (Spring Boot, Terraform) slows progress | Medium | Medium | Small spike in Week 4 to prove the stack; tutorials before Sprint 1 |
 | R8 | Original teammates object to a solo version | Low | Medium | Closed 10 Nov 2026: the teammates agreed to a solo version, run as an individual project |
-| R9 | Oracle has no free ARM capacity in Singapore, or reclaims a VM it sees as idle | Medium | Medium | Create both VMs in the Week 4 spike and retry other availability domains; real use and uptime checks keep them above the idle line; Terraform rebuilds a VM and nightly dumps restore its data |
+| R9 | Oracle has no free ARM capacity in Singapore, or reclaims a VM it sees as idle | Medium | Medium | Create both VMs at the start of Phase 6 (moved from the Week 4 spike on 12 Dec 2026, see Schedule changes) and retry other availability domains; real use and uptime checks keep them above the idle line; Terraform rebuilds a VM and nightly dumps restore its data |
 
 ## Cost estimate and feasibility
 
@@ -142,7 +142,7 @@ Hosting costs US$0: every service runs on a free tier, so nothing needs to be sp
 | Code, CI, project board | GitHub + GitHub Actions | Free on public repos | US$0 |
 | Monitoring | OCI Monitoring and Notifications, UptimeRobot, Sentry | Free plans | US$0 |
 | OCR | Tesseract | Open source | US$0 |
-| Design | Figma (education plan) | Free | US$0 |
+| Design | Clickable prototype in the React app ([ADR-0008](../adr/0008-coded-prototype-instead-of-figma.md)) | Free | US$0 |
 
 **Running total:** US$0 a month. Oracle asks for a card to verify the account, but an Always Free-only account is not charged unless it is upgraded, and a budget alert at US$1 catches any slip. The two VMs use the whole free compute allowance, so there is no room for a third environment.
 
@@ -154,3 +154,10 @@ Sources: [Oracle Always Free resources](https://docs.oracle.com/en-us/iaas/Conte
 
 - [x] Problem statement, goals, scope, timeline, risks and cost estimate (v0.1)
 - [x] OK from the original pitch team for a solo version (agreed 10 Nov 2026; run as an individual project)
+
+## Schedule changes
+
+| Date | Change | Reason | Effect |
+| --- | --- | --- | --- |
+| 3 Dec 2026 | Design finished about a week late; the screens became a coded prototype instead of Figma ([ADR-0008](../adr/0008-coded-prototype-instead-of-figma.md)) | Part-time pace during the semester | Sprint 1 starts late; by the plan's rule, Should and Could items are cut before the release week moves |
+| 12 Dec 2026 | Oracle Cloud account, both Ampere VMs and OCR timing on ARM moved from the Week 4 spike to the start of Phase 6 | The rest of the spike is done; the VMs are not needed until deployment, and waiting for them was holding up Sprint 1 | Risk R9 stays open until Phase 6; the ARM64 build already passes under emulation ([spike report](../design/spike-week4.md)) |
